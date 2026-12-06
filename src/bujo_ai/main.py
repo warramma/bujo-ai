@@ -1,20 +1,21 @@
-import sqlite3
 import tempfile
 from pathlib import Path
 import streamlit as st
 import streamlit.components.v1 as components
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from bujo_ai.database import SQLITE_PATH, get_random_epiphany, init_db
+from bujo_ai.database import get_random_epiphany, init_db
 from bujo_ai.graph import build_graph
 from bujo_ai.ingest import process_journal_upload
 
 st.set_page_config(page_title="BuJoAI", page_icon="📓", layout="wide")
 init_db()
 
+
 @st.cache_resource
 def load_agent():
     return build_graph()
+
 
 def render_mermaid(mermaid_code: str, height: int = 380):
     """Renders a LangGraph Mermaid diagram cleanly inside Streamlit."""
@@ -29,9 +30,10 @@ def render_mermaid(mermaid_code: str, height: int = 380):
     """
     components.html(html, height=height, scrolling=True)
 
+
 agent = load_agent()
 
-st.title("📓 BuJoAI — Commonplace & Bullet Journal Indexer")
+st.title("📓 BuJoAI — Bullet Journal Indexer")
 
 tab_chat, tab_upload, tab_epiphany, tab_arch = st.tabs(
     ["Ask & Search Journals", "Upload & Index Page", "Random Epiphany", "LangGraph Architecture"]
@@ -53,13 +55,25 @@ with tab_chat:
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
-            with st.spinner("Searching your journals..."):
+            with st.spinner("Searching your journals with AI..."):
                 res = agent.invoke({"messages": [HumanMessage(content=prompt)]})
                 reply = res["messages"][-1].content
-                # Handle Gemini list-of-dicts content format if returned
                 if isinstance(reply, list):
                     reply = "".join(block.get("text", "") for block in reply if isinstance(block, dict))
                 st.markdown(reply)
+
+                # Record trace for Tab 4
+                trace = [f"**User Query:** {prompt}"]
+                for m in res["messages"][1:]:
+                    if isinstance(m, AIMessage) and m.tool_calls:
+                        for tc in m.tool_calls:
+                            trace.append(f"**Tool Call:** `{tc['name']}({tc['args']})`")
+                    elif isinstance(m, ToolMessage):
+                        preview = str(m.content)[:300] + ("..." if len(str(m.content)) > 300 else "")
+                        trace.append(f"**Tool Result (`{m.name}`):** {preview}")
+                trace.append("**Final Response:** Returned synthesized answer.")
+                st.session_state.last_trace = trace
+
         st.session_state.chat_history.append({"role": "assistant", "content": reply})
 
 # --- TAB 2: Upload & Auto-File Image ---
@@ -76,7 +90,7 @@ with tab_upload:
     )
 
     if uploaded_file and st.button("Transcribe & Index Page", type="primary"):
-        with st.spinner("Running Gemini Vision OCR, PII guardrails, and indexing..."):
+        with st.spinner("Running Vision OCR, PII guardrails, and indexing..."):
             suffix = Path(uploaded_file.name).suffix
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
                 tmp.write(uploaded_file.getvalue())
@@ -88,6 +102,8 @@ with tab_upload:
                 st.json(result["extraction"])
             except Exception as e:
                 st.error(f"Error processing page: {e}")
+            finally:
+                Path(tmp_path).unlink(missing_ok=True)
 
 # --- TAB 3: Serendipity / Random Quote ---
 with tab_epiphany:
@@ -105,11 +121,9 @@ with tab_epiphany:
 # --- TAB 4: Live LangGraph Diagram & Last Run Trace ---
 with tab_arch:
     st.subheader("Compiled LangGraph StateGraph")
-    st.caption("Generated dynamically via `agent.get_graph().draw_mermaid()`")
-    mermaid_str = agent.get_graph().draw_mermaid()
-    render_mermaid(mermaid_str)
-
-    if st.session_state.get("last_trace"):
-        st.subheader("Most Recent Query Execution Trace")
-        for step in st.session_state.last_trace:
-            st.markdown(step)
+    try:
+        png_bytes = agent.get_graph().draw_mermaid_png()
+        st.image(png_bytes, caption="LangGraph StateGraph", use_container_width=False)
+    except Exception:
+        # Fallback to raw Mermaid code block if offline/mermaid.ink is unreachable
+        st.code(agent.get_graph().draw_mermaid(), language="mermaid")

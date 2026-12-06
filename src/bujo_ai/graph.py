@@ -1,10 +1,9 @@
-import json
 import os
 from typing import Annotated, TypedDict
 from dotenv import load_dotenv
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -13,11 +12,16 @@ from bujo_ai.database import (
     get_random_epiphany,
     get_vector_store,
     search_by_tag,
+    has_any_fragments
 )
 from bujo_ai.ingest import process_journal_upload
 
 load_dotenv()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+
+THAURA_API_KEY = os.getenv("THAURA_API_KEY")
+THAURA_BASE_URL = os.getenv("THAURA_BASE_URL", "https://backend.thaura.ai/v1")
+# Thaura only accepts "thaura" for chat completions
+THAURA_MODEL = os.getenv("THAURA_MODEL", "thaura")
 
 
 # --- 1. Define Agent Tools ---
@@ -25,6 +29,8 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 @tool
 def search_by_tag_tool(tag: str) -> str:
     """Search journal fragments in SQLite by a specific keyword or tag (e.g., 'react', 'interview-prep', 'crochet')."""
+    if not has_any_fragments():
+        return "DATABASE_EMPTY: The journal database currently has 0 indexed pages. Do not run additional searches; inform the user that no journal pages have been uploaded yet."
     try:
         results = search_by_tag(tag)
         if not results:
@@ -41,6 +47,8 @@ def search_by_tag_tool(tag: str) -> str:
 @tool
 def semantic_journal_search_tool(query: str) -> str:
     """Perform semantic similarity search (RAG) across all transcribed journal fragments for concepts or themes."""
+    if not has_any_fragments():
+        return "DATABASE_EMPTY: The journal database currently has 0 indexed pages. Do not run additional searches; inform the user that no journal pages have been uploaded yet."
     try:
         vector_store = get_vector_store()
         docs = vector_store.similarity_search(query, k=4)
@@ -107,12 +115,21 @@ SYSTEM_PROMPT = SystemMessage(
         "Use `search_by_tag_tool` for exact tag/topic lookups, `semantic_journal_search_tool` for conceptual questions, "
         "`random_epiphany_tool` when asked for a random quote/epiphany/inspiration, and `ingest_journal_image_tool` "
         "when given a file path to index."
+        "If a tool returns DATABASE_EMPTY, immediately tell the user their journal database is empty and invite them to upload a page in the 'Upload & Index Page' tab without calling any other search tools."
     )
 )
 
+# Initialize the Thaura LLM once and bind your BuJo tools
+llm = ChatOpenAI(
+    model=THAURA_MODEL,
+    api_key=THAURA_API_KEY,
+    base_url=THAURA_BASE_URL,
+    streaming=True,   # Prevents 504 timeouts while Thaura thinks
+    max_tokens=8192,  # Lowers balance hold & keeps thinking budget separate from output
+).bind_tools(TOOLS)
+
 
 def agent_node(state: AgentState):
-    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL).bind_tools(TOOLS)
     response = llm.invoke([SYSTEM_PROMPT] + state["messages"])
     return {"messages": [response]}
 

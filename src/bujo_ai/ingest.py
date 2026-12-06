@@ -8,7 +8,7 @@ from pillow_heif import register_heif_opener
 
 register_heif_opener()
 from dotenv import load_dotenv
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 from bujo_ai.models import PageExtraction
 from bujo_ai.database import resolve_journal
@@ -16,7 +16,9 @@ from bujo_ai.database import save_page_extraction
 
 load_dotenv()
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+THAURA_API_KEY = os.getenv("THAURA_API_KEY")
+THAURA_BASE_URL = os.getenv("THAURA_BASE_URL", "https://backend.thaura.ai/v1")
+THAURA_MODEL = os.getenv("THAURA_MODEL", "thaura")
 
 
 def resize_and_encode_image(image_path: str, max_width: int = 1500) -> tuple[str, Image.Image]:
@@ -57,12 +59,18 @@ def build_archive_filename(
 
 
 def process_journal_upload(raw_image_path: str, journal_id: str, journal_title: str) -> dict:
-    """Transcribes image via Gemini, extracts structured fragments, and archives renamed copy."""
+    """Transcribes image via Thaura AI, extracts structured fragments, and archives renamed copy."""
     if not Path(raw_image_path).exists():
         raise FileNotFoundError(f"Image not found at: {raw_image_path}")
 
-    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL)
-    structured_llm = llm.with_structured_output(PageExtraction)
+    llm = ChatOpenAI(
+        model=THAURA_MODEL,
+        api_key=THAURA_API_KEY,
+        base_url=THAURA_BASE_URL,
+        streaming=True,   # Prevents 504 timeouts while Thaura thinks on dense handwriting
+        max_tokens=8192,  # Lowers balance hold & keeps thinking budget separate from output
+    )
+    structured_llm = llm.with_structured_output(PageExtraction, method="json_schema")
 
     b64_img, resized_img = resize_and_encode_image(raw_image_path)
     prompt = (
@@ -82,7 +90,7 @@ def process_journal_upload(raw_image_path: str, journal_id: str, journal_title: 
     extraction: PageExtraction = structured_llm.invoke([message])
 
     # Save renamed & resized image to data/journals/{journal_id}/
-    resolved_id, resolved_title = resolve_journal(journal_title, preferred_id = journal_id)
+    resolved_id, resolved_title = resolve_journal(journal_title, preferred_id=journal_id)
 
     target_dir = Path("data/journals") / resolved_id
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -110,16 +118,16 @@ if __name__ == "__main__":
     print("Archived to:", result["saved_path"])
     print(result["extraction"])
     result = process_journal_upload(
-            raw_image_path="data/sample_data/IMG_0536.jpg",
-            journal_id="J08",
-            journal_title="Personal Journal 8",
-        )
+        raw_image_path="data/sample_data/IMG_0536.jpg",
+        journal_id="J08",
+        journal_title="Personal Journal 8",
+    )
     print("Archived to:", result["saved_path"])
     print(result["extraction"])
     result = process_journal_upload(
-            raw_image_path="data/sample_data/test_page.jpg",
-            journal_id="J08",
-            journal_title="Personal Journal 8",
-        )
+        raw_image_path="data/sample_data/test_page.jpg",
+        journal_id="J08",
+        journal_title="Personal Journal 8",
+    )
     print("Archived to:", result["saved_path"])
     print(result["extraction"])

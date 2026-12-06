@@ -4,7 +4,8 @@ import re
 import sqlite3
 from pathlib import Path
 from langchain_chroma import Chroma
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from functools import lru_cache
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_core.documents import Document
 from bujo_ai.models import PageExtraction
 
@@ -47,7 +48,6 @@ def init_db():
                 FOREIGN KEY (journal_id) REFERENCES journals (journal_id)
             )
         """)
-        # Seed sample journals so natural-language resolution works out of the box
         conn.executemany(
             "INSERT OR IGNORE INTO journals (journal_id, title, description) VALUES (?, ?, ?)",
             [
@@ -90,14 +90,28 @@ def resolve_journal(user_hint: str, preferred_id: str | None = None) -> tuple[st
         )
     return new_id, title_to_save
 
+@lru_cache(maxsize=1)
+def _get_embeddings() -> HuggingFaceEmbeddings:
+    return HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2",
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
+    )
+
 def get_vector_store() -> Chroma:
-    """Returns the persistent ChromaDB vector store using Gemini embeddings."""
-    embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
+    """Returns the persistent ChromaDB vector store using local HuggingFace embeddings."""
     return Chroma(
         collection_name="journal_fragments",
-        embedding_function=embeddings,
+        embedding_function=_get_embeddings(),
         persist_directory=CHROMA_PATH,
     )
+
+def has_any_fragments() -> bool:
+    """Fast check to see if any journal entries have been indexed yet."""
+    init_db()
+    with sqlite3.connect(SQLITE_PATH) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM fragments").fetchone()[0]
+    return count > 0
 
 def save_page_extraction(
     journal_id: str,
@@ -107,7 +121,7 @@ def save_page_extraction(
     """Applies PII guardrails and saves fragments to both SQLite and ChromaDB."""
     init_db()
     vector_store = get_vector_store()
-    stem = Path(archived_path).stem  # e.g. J02-2026-01-20
+    stem = Path(archived_path).stem
     docs_to_add = []
     doc_ids = []
 
@@ -182,7 +196,6 @@ def get_random_epiphany(topic_filter: str | None = None) -> dict | None:
             rows = conn.execute(
                 "SELECT * FROM fragments WHERE is_highlight_worthy = 1"
             ).fetchall()
-        # Fallback to any fragment if no highlights exist yet
         if not rows:
             rows = conn.execute("SELECT * FROM fragments").fetchall()
 
