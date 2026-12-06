@@ -1,7 +1,7 @@
 import os
 from typing import Annotated, TypedDict
 from dotenv import load_dotenv
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
@@ -130,8 +130,17 @@ llm = ChatOpenAI(
 
 
 def agent_node(state: AgentState):
-    response = llm.invoke([SYSTEM_PROMPT] + state["messages"])
-    return {"messages": [response]}
+    try:
+        response = llm.invoke([SYSTEM_PROMPT] + state["messages"])
+        return {"messages": [response]}
+    except Exception as e:
+        return {
+            "messages": [
+                AIMessage(
+                    content=f"I ran into an API error while contacting: `{type(e).__name__}: {e}`. Please verify your API key or try again."
+                )
+            ]
+        }
 
 
 def build_graph():
@@ -152,6 +161,7 @@ if __name__ == "__main__":
         "What debugging issues did I run into with React or nested objects?",
         "Give me a random quote or epiphany from my journals.",
         "Find everything tagged 'interview-prep'.",
+        "Index this new journal page: data/sample_data/nonexistent_page.jpg (Journal J08, Personal Journal 8)"
     ]
     for q in test_queries:
         print(f"\n=== QUERY: {q} ===")
